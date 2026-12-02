@@ -2,7 +2,7 @@
 
 use crate::game::Arena;
 use crate::input::Input;
-use crate::score::Fx;
+use crate::effects::Fx;
 use crate::solid::SolidGrid;
 
 pub const ACCEL: f32 = 320.0;
@@ -174,7 +174,7 @@ impl Player {
         c
     }
 
-    /// Current speed as a 0..1 fraction of the cap. Drives ram, score and glow.
+    /// Current speed as a 0..1 fraction of the cap. Drives the ram and the glow.
     #[inline]
     pub fn speed_ratio(&self) -> f32 {
         (self.speed() / self.cap()).min(1.0)

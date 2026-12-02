@@ -1,8 +1,8 @@
-//! Things worth crossing the map for.
+//! Things worth crossing the floor for.
 //!
-//! Free roam only means something if there is a reason to take the long way.
-//! Each of these is a landmark you can spot from a distance and a detour you
-//! have to survive.
+//! Two kinds, and both are temporary: a Surge lifts the speed cap for a few
+//! seconds, and a Heal tops MOVA up. There is no permanent economy; a run is won
+//! by surviving as long as it can.
 
 /// Generous on purpose. Walking over something should count as collecting it;
 /// pixel-perfect pickup on a scrolling map is just frustration.
@@ -18,15 +18,11 @@ pub const BOB: f32 = 0.9;
 /// finding one means something, dense enough that there is always a next.
 pub const MAX: usize = 20;
 pub const RESPAWN: f32 = 1.2;
-/// Base value of a core before the combo multiplier.
-pub const CORE_VALUE: u32 = 60;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// Always worth money. The bread-and-butter of a detour.
-    Core,
     /// A few seconds above the speed cap with the drag turned down. Turns the
-    /// map into a racetrack for as long as it lasts.
+    /// floor into a racetrack for as long as it lasts.
     Surge,
     /// One hit point. Only ever spawns while MOVA is actually hurt.
     Heal,
@@ -36,20 +32,8 @@ impl Kind {
     #[inline]
     pub fn glyph(self) -> char {
         match self {
-            Kind::Core => 'o',
             Kind::Surge => '*',
             Kind::Heal => '+',
-        }
-    }
-
-    /// Three cores for every one healer: cores are the reason to roam, heal is
-    /// the safety net that makes roaming survivable.
-    #[inline]
-    pub fn weight(self) -> u32 {
-        match self {
-            Kind::Core => 6,
-            Kind::Surge => 2,
-            Kind::Heal => 3,
         }
     }
 }

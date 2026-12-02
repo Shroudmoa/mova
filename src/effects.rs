@@ -1,124 +1,23 @@
-//! Score, combo, and the tiny kill feedback effects.
+//! Screen-space feedback: particles, shockwaves and the words a moment earns.
 
-pub const KILL_BASE: u32 = 45;
-pub const NEAR_MISS: u32 = 20;
-pub const COMBO_CAP: u32 = 10;
-/// Seconds a combo survives without a kill before it starts bleeding.
-const COMBO_GRACE: f32 = 2.6;
-/// Seconds between decay steps once the grace period is up.
-const COMBO_DECAY: f32 = 0.45;
-/// Speed ratio above which a kill is labelled and scored as a fast kill.
-pub const FAST_AT: f32 = 0.55;
+/// Particle kind for an ember off MOVA's trail.
+pub const EMBER: u8 = 3;
 
-pub struct Score {
-    pub points: u32,
-    pub combo: u32,
-    pub best_combo: u32,
-    timer: f32,
-}
+/// Particle kind for the static a power leaves in the air.
+pub const GLITCH: u8 = 4;
 
-impl Default for Score {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+/// Particle kind for a scuff a power leaves on the floor.
+pub const MARK: u8 = 5;
 
-impl Score {
-    pub fn new() -> Self {
-        Self {
-            points: 0,
-            combo: 0,
-            best_combo: 0,
-            timer: 0.0,
-        }
-    }
+/// How long an ember lives, in seconds.
+///
+/// A constant rather than an argument because it is half of what decides how long
+/// the flame tail is — the tail is a distance, and distance is speed times
+/// lifetime. [`crate::player::Player::EMBER_GAP`] is the other half, and together
+/// the two set how many embers are alive at any speed.
+pub const EMBER_LIFE: f32 = 0.30;
 
-    /// How long the combo may breathe between kills. It tightens as the
-    /// combo climbs, so a big multiplier has to be earned every few seconds.
-    fn window(&self) -> f32 {
-        (COMBO_GRACE - self.combo as f32 * 0.14).max(1.1)
-    }
-
-    /// As `kill_at`, for a kill with an extra multiplier because it cost speed
-    /// to make. `mult` is the per-kind weight.
-    pub fn kill_at(&mut self, speed_ratio: f32, mult: f32) -> (u32, bool) {
-        let fast = speed_ratio >= FAST_AT;
-        // Capped so a long combo still reads as a number, not an exponent.
-        let speed_mult = 1.0 + speed_ratio * 0.5;
-        let combo = self.combo.max(1) as f32;
-        let pts = ((KILL_BASE as f32) * speed_mult * combo * mult).round() as u32;
-
-        self.points += pts;
-        self.combo = (self.combo + 1).min(COMBO_CAP);
-        self.best_combo = self.best_combo.max(self.combo);
-        self.timer = self.window();
-        (pts, fast)
-    }
-
-    pub fn near_miss(&mut self) -> u32 {
-        let pts = NEAR_MISS * self.combo.max(1);
-        self.points += pts;
-        self.timer = self.window();
-        pts
-    }
-
-    /// A pickup core. Scored off the current combo rather than the kill path,
-    /// and it refreshes the combo timer without advancing the multiplier, so
-    /// grabbing one mid-chain extends the chain instead of costing it.
-    pub fn core(&mut self, base: u32) -> u32 {
-        let pts = base * self.combo.max(1);
-        self.points += pts;
-        self.timer = self.timer.max(self.window());
-        pts
-    }
-
-    pub fn break_combo(&mut self) {
-        self.combo = 0;
-        self.timer = 0.0;
-    }
-
-    pub fn update(&mut self, dt: f32) {
-        if self.combo == 0 {
-            return;
-        }
-        self.timer -= dt;
-        if self.timer <= 0.0 {
-            self.timer = COMBO_DECAY;
-            self.combo -= 1;
-        }
-    }
-
-    /// Charge left before the combo starts bleeding, normalised to 0..1.
-    pub fn charge(&self) -> f32 {
-        (self.timer / self.window()).clamp(0.0, 1.0)
-    }
-}
-
-/// What a score popup says.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum PopKind {
-    Kill,
-    Fast,
-    Near,
-    Ram,
-    /// A pickup. The word is the reward; the number is the payout.
-    Core,
-    Surge,
-    Heal,
-    /// A sector MOVA had not stood in before.
-    Found,
-    /// Killed by a power.
-    Power,
-}
-
-pub struct Pop {
-    pub x: f32,
-    pub y: f32,
-    pub value: u32,
-    pub kind: PopKind,
-    pub life: f32,
-}
-
+/// A debris or spark particle. `kind` picks the ramp the renderer cools through.
 pub struct Particle {
     pub x: f32,
     pub y: f32,
@@ -128,20 +27,8 @@ pub struct Particle {
     pub max_life: f32,
     /// 0 = kill debris, 1 = dash trail, 2 = spark from taking a hit,
     /// 3 = ember off a MOVA at full speed, 4 = a glitch thrown by a power,
-    /// 5 = a short-lived mark on the floor. [`EMBER`], [`GLITCH`] and [`MARK`]
-    /// are named because other modules branch on them; the rest the renderer
-    /// maps through one arm of a match.
+    /// 5 = a short-lived mark on the floor.
     pub kind: u8,
-}
-
-/// A word that rises off the floor: a pickup name, or a sector MOVA just
-/// walked into for the first time.
-pub struct Note {
-    pub x: f32,
-    pub y: f32,
-    pub text: &'static str,
-    pub kind: PopKind,
-    pub life: f32,
 }
 
 /// An expanding circle drawn on the floor.
@@ -169,43 +56,39 @@ impl Ring {
     }
 }
 
-/// How long an ember lives, in seconds.
-///
-/// A constant rather than an argument because it is half of what decides how long
-/// the flame tail is — the tail is a distance, and distance is speed times
-/// lifetime. [`crate::player::Player::EMBER_GAP`] is the other half, and together
-/// the two set how many embers are alive at any speed.
-pub const EMBER_LIFE: f32 = 0.30;
+/// A word that rises off the floor: what a power did, or what a repair did.
+pub struct Note {
+    pub x: f32,
+    pub y: f32,
+    pub text: &'static str,
+    pub kind: PopKind,
+    pub life: f32,
+}
 
-/// Particle kind for an ember off MOVA's trail.
-///
-/// Named because two modules outside the renderer now branch on it: the renderer
-/// picks the cooling ramp with it, and the wake in `Game` cuts with it. A literal
-/// three in two places is a number that can be renumbered in one of them.
-pub const EMBER: u8 = 3;
+/// What a feedback word says.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PopKind {
+    Kill,
+    Ram,
+    Surge,
+    Heal,
+    Power,
+}
 
-/// Particle kind for the static a power leaves in the air.
-pub const GLITCH: u8 = 4;
+/// A word popup. Purely cosmetic; carries a flavour word rather than a number,
+/// because there is nothing left on the scoreboard to be rewarded for it.
+pub struct Pop {
+    pub x: f32,
+    pub y: f32,
+    pub kind: PopKind,
+    pub life: f32,
+}
 
-/// Particle kind for a scuff a power leaves on the floor.
-pub const MARK: u8 = 5;
-
-/// Pre-sized so a normal run never allocates here.
 pub struct Fx {
     pub parts: Vec<Particle>,
     pub pops: Vec<Pop>,
-    /// Expanding rings. Purely cosmetic, but they are what makes a ram feel
-    /// like it landed somewhere rather than just deleting a character.
     pub rings: Vec<Ring>,
-    /// Word popups, kept separately from score popups so they can linger and
-    /// hold their own line length without fighting the numbers for space.
     pub notes: Vec<Note>,
-}
-
-impl Default for Fx {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl Fx {
@@ -293,20 +176,19 @@ impl Fx {
     }
 
     #[inline]
-    pub fn pop(&mut self, x: f32, y: f32, value: u32, kind: PopKind) {
+    pub fn pop(&mut self, x: f32, y: f32, kind: PopKind) {
         if self.pops.len() < 16 {
             self.pops.push(Pop {
                 x,
                 y,
-                value,
                 kind,
                 life: 0.85,
             });
         }
     }
 
-    /// A text popup that is not a score. Used for pickups and sector names,
-    /// where the word is the whole message.
+    /// A text popup that is not a score. Used for pickups and powers, where the
+    /// word is the whole message.
     #[inline]
     pub fn note(&mut self, x: f32, y: f32, text: &'static str, kind: PopKind) {
         if self.notes.len() < 8 {
@@ -391,5 +273,11 @@ impl Fx {
             self.notes[i].y += 3.5 * dt;
             i += 1;
         }
+    }
+}
+
+impl Default for Fx {
+    fn default() -> Self {
+        Self::new()
     }
 }

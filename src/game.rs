@@ -1,15 +1,12 @@
 //! World state, wave pressure, and the rules that connect everything.
 
 use crate::enemy::{Enemy, Kind};
-use crate::goal::{self, RunStats};
+use crate::effects::{Fx, PopKind, EMBER, GLITCH};
 use crate::input::Input;
 use crate::pickup::{self, Kind as Pick, Pickup};
 use crate::player::{self, Player};
 use crate::power::{self, Power};
 use crate::projectile::{self, Projectile};
-use crate::region;
-use crate::save::{self, Save};
-use crate::score::{Fx, PopKind, Score, EMBER, GLITCH};
 use crate::solid::SolidGrid;
 
 /// Half-extents of the play space in world units. There is no wall at either:
@@ -23,12 +20,10 @@ pub const WAVE_TIME: f32 = 14.0;
 const MAX_ENEMIES: usize = 140;
 /// Enemies pushed out at the top of a run so wave one already has weight.
 const OPENING_BURST: usize = 6;
-/// Brushing past an enemy this close during a dash scores a near miss.
+/// Brushing past an enemy this close during a dash marks it grazed.
 const GRAZE_RANGE: f32 = 3.4;
 /// Speed fraction at which contact stops hurting and starts paying.
 pub const RAM_AT: f32 = 0.55;
-/// Ramming is worth roughly two bullets, so it is a choice and not a default.
-const RAM_MULT: f32 = 1.95;
 
 /// How far from an ember still counts as running into the trail, in units, before
 /// the enemy's own radius is added. Wide enough that the tail is a line and not a
@@ -40,10 +35,6 @@ const WAKE_REACH: f32 = 1.6;
 /// travelling along a trail gets hit once rather than once per ember it passes,
 /// and short enough that a trail wrapped back onto itself still cuts.
 const WAKE_CD: f32 = 0.55;
-
-/// What a wake kill pays, before the enemy's own multiplier. Above a bullet and
-/// below a ram: the line is worth more than the gun and less than the contact.
-const WAKE_MULT: f32 = 1.35;
 
 /// The widest enemy on the board, so one reach covers all of them.
 fn max_enemy_r(enemies: &[Enemy]) -> f32 {
@@ -61,19 +52,8 @@ const NOVA_REACH: f32 = 11.0;
 /// an opening.
 const NOVA_PUSH: f32 = 26.0;
 
-/// What a nova kill pays, before the enemy's own multiplier. Under a ram, over
-/// the wake: it is the biggest thing MOVA owns that does not require touching the
-/// enemy, and the payment says so.
-const NOVA_MULT: f32 = 1.7;
-
-/// Points awarded the first time a run reaches a sector. Scales with how many
-/// sectors are already known, so the last corner is worth the most.
-const FOUND_BASE: u32 = 400;
-const FOUND_STEP: u32 = 250;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
-    Menu,
     Playing,
     Over,
 }
@@ -145,40 +125,21 @@ pub struct Game {
     /// are two different places to learn.
     pub solids: SolidGrid,
     pub pickups: Vec<Pickup>,
-    pub score: Score,
     pub fx: Fx,
     pub arena: Arena,
-    pub save: Save,
     pub power: Power,
 
-    pub stats: RunStats,
     pub wave: u32,
-    /// Bitmask of goals unlocked by the run that just ended.
-    pub new_goals: u32,
-
     wave_t: f32,
+    /// Seconds left on the wave announcement banner.
+    pub banner_t: f32,
     spawn_t: f32,
     fire_t: f32,
     pickup_t: f32,
-    /// Index of the sector MOVA is standing in.
-    pub sector: usize,
-    /// Seconds of banner left for a sector that has just been discovered.
-    pub sector_t: f32,
-    /// True while the sector banner is showing its "first find" wording.
-    pub sector_new: bool,
-    pub banner_t: f32,
-    /// One-shot teaching beat the first time MOVA is fast enough to ram.
-    pub hint_t: f32,
-    hint_shown: bool,
-    /// Whether the cap has been reached yet this run, which is when the second
-    /// hint fires.
-    blaze_shown: bool,
-    /// Whether the corner radar is drawn. A screen preference rather than part
-    /// of the run, so `start` deliberately leaves it alone.
-    pub radar: bool,
+    /// Seconds of the run clock. Drives enemy weaves and pickup bobs.
     pub time: f32,
+    /// Seconds survived in the current run. Drives the HUD timer.
     pub run_t: f32,
-    pub new_high: bool,
 
     /// Camera, in world units. Eased toward the player, then clamped so the
     /// view never drifts past the arena wall.
@@ -192,47 +153,62 @@ pub struct Game {
 }
 
 impl Game {
-    pub fn new(save: Save) -> Self {
+    /// A fresh run, already playing. There is nothing to start from and nowhere
+    /// to start at: the arcade mode begins the moment the process does.
+    pub fn new() -> Self {
+        let mut g = Self::fresh();
+        g.phase = Phase::Playing;
+        g
+    }
+
+    /// Puts the world back at the top of a run. The only way out of
+    /// [`Phase::Over`] is through here, from the restart key.
+    pub fn start(&mut self) {
+        *self = Self::fresh();
+        self.phase = Phase::Playing;
+    }
+
+    fn fresh() -> Self {
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0x9E37_79B9, |d| d.as_nanos() as u32)
             | 1;
-        Self {
-            phase: Phase::Menu,
+        let mut g = Self {
+            phase: Phase::Playing,
             player: Player::new(),
             enemies: Vec::with_capacity(MAX_ENEMIES),
             bullets: Vec::with_capacity(projectile::MAX),
-            solids: SolidGrid::new(seed ^ seed.rotate_left(15)),
             pickups: Vec::with_capacity(pickup::MAX),
-            score: Score::new(),
+            solids: SolidGrid::new(seed ^ seed.rotate_left(15)),
             fx: Fx::new(),
             arena: Arena::new(),
-            save,
             power: Power::new(),
-            stats: RunStats::default(),
             wave: 1,
-            new_goals: 0,
             wave_t: 0.0,
-            spawn_t: 0.0,
+            banner_t: 1.8,
+            spawn_t: 0.35,
             fire_t: 0.0,
             pickup_t: 0.0,
-            sector: 0,
-            sector_t: 0.0,
-            sector_new: false,
-            banner_t: 0.0,
-            hint_t: 0.0,
-            hint_shown: false,
-            blaze_shown: false,
-            radar: true,
             time: 0.0,
             run_t: 0.0,
-            new_high: false,
             cam_x: 0.0,
             cam_y: 0.0,
             view_hx: 60.0,
             view_hy: 26.0,
             rng: seed,
+        };
+        // A starting handful, so there is something to walk toward on the
+        // first move rather than a blank map that fills in over time.
+        for _ in 0..8 {
+            if let Some(p) = g.roll_pickup(30.0) {
+                g.pickups.push(p);
+            }
         }
+        // A starting handful of enemies, so wave one already has weight.
+        for _ in 0..OPENING_BURST {
+            g.spawn_enemy();
+        }
+        g
     }
 
     #[inline]
@@ -252,7 +228,7 @@ impl Game {
         x
     }
 
-    /// A fresh word for the map generator. Two of these in a row are never
+    /// A fresh word for the map generator. Two of those in a row are never
     /// equal, which is the only thing the map asks of a seed.
     ///
     /// Public so a test can watch the seeds themselves rather than infer them
@@ -269,81 +245,19 @@ impl Game {
         self.view_hy = hy;
     }
 
-    pub fn start(&mut self) {
-        self.player = Player::new();
-        self.power = Power::new();
-        // A new map every run. It has to be the first thing rebuilt: pickups,
-        // spawns and the opening push all read the furniture, and rolling any
-        // of them against the previous run's pillars would put a core inside a
-        // block on the first frame.
-        self.solids = SolidGrid::new(self.map_seed());
-        self.enemies.clear();
-        self.bullets.clear();
-        self.fx.clear();
-        self.score = Score::new();
-        self.stats = RunStats::default();
-        self.wave = 1;
-        self.wave_t = 0.0;
-        self.spawn_t = 0.35;
-        self.fire_t = 0.0;
-        self.pickup_t = 0.0;
-        self.banner_t = 1.8;
-        self.hint_t = 0.0;
-        self.hint_shown = false;
-        self.blaze_shown = false;
-        self.run_t = 0.0;
-        self.new_high = false;
-        self.new_goals = 0;
-        self.cam_x = 0.0;
-        self.cam_y = 0.0;
-        self.sector = region::at(0.0, 0.0, ARENA_HX, ARENA_HY);
-        self.sector_t = 0.0;
-        self.sector_new = false;
-        self.pickups.clear();
-        // A starting handful, so there is something to walk toward on the
-        // first move rather than a blank map that fills in over time.
-        for _ in 0..8 {
-            if let Some(p) = self.roll_pickup(30.0) {
-                self.pickups.push(p);
-            }
-        }
-        self.phase = Phase::Playing;
-
-        for _ in 0..OPENING_BURST {
-            self.spawn_enemy();
-        }
-    }
-
-    pub fn confirm(&mut self) {
-        if self.phase != Phase::Playing {
-            self.start();
-        }
-    }
-
-    /// Advances only what the paused screen is allowed to animate. Everything
-    /// that would affect the run is deliberately left alone, including the
-    /// timers, so pausing is genuinely free.
-    pub fn tick_idle(&mut self, dt: f32) {
-        self.time += dt;
-    }
-
     pub fn update(&mut self, dt: f32, input: &mut Input) {
-        // Time always ticks so the menu keeps breathing between runs.
+        // Time always ticks so the world keeps its phase.
         self.time += dt;
         if self.phase != Phase::Playing {
             return;
         }
         self.banner_t = (self.banner_t - dt).max(0.0);
-        self.hint_t = (self.hint_t - dt).max(0.0);
-        self.sector_t = (self.sector_t - dt).max(0.0);
         self.run_t += dt;
-        self.stats.seconds = self.run_t;
 
         self.player
             .update(dt, input, &self.arena, &self.solids, &mut self.fx);
         self.power.update(dt);
         self.power_tick(input);
-        self.sector_tick();
         self.spawn_tick(dt);
         self.enemies_tick(dt);
         self.fire_tick(dt);
@@ -352,23 +266,8 @@ impl Game {
         self.nova_tick();
         self.wake_tick();
         self.collide();
-        self.score.update(dt);
         self.fx.update(dt);
 
-        let ratio = self.player.speed_ratio();
-        self.stats.peak_speed = self.stats.peak_speed.max(ratio);
-        if !self.hint_shown && ratio >= RAM_AT {
-            // Shown once per run, the first time MOVA is fast enough to ram.
-            self.hint_shown = true;
-            self.hint_t = 2.2;
-        }
-        if !self.blaze_shown && self.player.blazing() {
-            // And again at the cap, which is the state that actually makes
-            // nothing land. Without this the invulnerability reads as a bug
-            // rather than as a thing to hold on to.
-            self.blaze_shown = true;
-            self.hint_t = 2.4;
-        }
         self.cam_follow(dt);
     }
 
@@ -393,42 +292,7 @@ impl Game {
         self.cam_y += Arena::delta_axis(self.cam_y, self.player.y, self.arena.hy) * k;
     }
 
-    // ---- sectors ---------------------------------------------------------
-
-    /// Watches for MOVA crossing into a new sector. The first entry into any
-    /// sector this run pays out, which is the whole reason to walk the map.
-    fn sector_tick(&mut self) {
-        let s = region::at(self.player.x, self.player.y, ARENA_HX, ARENA_HY);
-        if s == self.sector {
-            return;
-        }
-        self.sector = s;
-        self.sector_t = 1.6;
-
-        let bit = 1u32 << s;
-        // Already seen in a previous run: the HUD already says where you are,
-        // so a full banner would be repeating itself. Pay nothing.
-        if self.save.sectors & bit != 0 {
-            self.sector_new = false;
-            self.sector_t = 0.0;
-            return;
-        }
-
-        self.save.sectors |= bit;
-        self.sector_new = true;
-        self.stats.sectors += 1;
-        // Worth more for each sector already charted, so the far corner is the
-        // tempting one rather than an afterthought.
-        let found = self.save.sectors.count_ones();
-        let pts = FOUND_BASE + FOUND_STEP * (found - 1);
-        self.score.points += pts;
-        // The banner names the sector; the popup only carries the payout.
-        self.fx
-            .pop(self.player.x, self.player.y, pts, PopKind::Found);
-        self.fx.ring(self.player.x, self.player.y, true, true);
-    }
-
-    // ---- pressure -------------------------------------------------------
+    // ---- pressure ---------------------------------------------------------
 
     fn spawn_interval(&self) -> f32 {
         (0.74 * 0.905f32.powi(self.wave as i32 - 1)).clamp(0.09, 0.74)
@@ -511,25 +375,17 @@ impl Game {
         self.enemies.push(Enemy::new(x, y, kind, speed, wob, turn));
     }
 
-    // ---- pickups --------------------------------------------------------
+    // ---- pickups ---------------------------------------------------------
 
     /// Chooses a kind, weighted, with heal only ever offered when it would
     /// actually do something.
     fn roll_pick_kind(&mut self) -> Pick {
         let hurt = self.player.hp < self.player.max_hp;
-        let total =
-            Pick::Core.weight() + Pick::Surge.weight() + if hurt { Pick::Heal.weight() } else { 0 };
-        let mut roll = self.rnd() * total as f32;
-        for k in [Pick::Core, Pick::Surge, Pick::Heal] {
-            if !hurt && k == Pick::Heal {
-                continue;
-            }
-            roll -= k.weight() as f32;
-            if roll <= 0.0 {
-                return k;
-            }
+        if hurt && self.rnd() < 0.30 {
+            Pick::Heal
+        } else {
+            Pick::Surge
         }
-        Pick::Core
     }
 
     /// Finds open floor for a pickup, at least `min_gap` from MOVA so nothing
@@ -627,14 +483,6 @@ impl Game {
     fn take_pickup(&mut self, i: usize) -> bool {
         let p = self.pickups[i];
         match p.kind {
-            Pick::Core => {
-                // Scored off the live combo and it refreshes the timer, so a
-                // detour pays best when it happens mid-chain.
-                let pts = self.score.core(pickup::CORE_VALUE);
-                self.fx.pop(p.x, p.y, pts, PopKind::Core);
-                self.fx.burst(p.x, p.y, 12.0);
-                self.stats.cores += 1;
-            }
             Pick::Surge => {
                 self.player.surge();
                 self.fx.note(p.x, p.y, "SURGE", PopKind::Surge);
@@ -644,16 +492,14 @@ impl Game {
                     self.fx
                         .particle(p.x, p.y, a.cos() * 30.0, a.sin() * 30.0, 0.4, 1);
                 }
-                self.stats.surges += 1;
             }
             Pick::Heal => {
                 if self.player.hp >= self.player.max_hp {
                     return false;
                 }
                 self.player.hp += 1;
-                self.fx.note(p.x, p.y, "REPAIR", PopKind::Heal);
+                self.fx.note(p.x, p.y, "FIX", PopKind::Heal);
                 self.fx.ring(p.x, p.y, false, true);
-                self.stats.heals += 1;
             }
         }
         self.pickups.swap_remove(i);
@@ -738,10 +584,8 @@ impl Game {
     /// the interesting bounce on a torus is always the one taken *into* a crowd
     /// with the crowd behind it.
     ///
-    /// Gated at [`RAM_AT`], the same threshold the ram uses and the one the hint
-    /// and the gauge already speak. Slow drift, lean, drift-off-a-post does not
-    /// fire it, because a shockwave that came with every contact would make the
-    /// furniture loud instead of useful.
+    /// Gated at [`RAM_AT`], the same threshold the ram uses and the one the
+    /// shockwave readout already speaks of.
     ///
     /// Consumes the bounce signal rather than polling it, so two reflections
     /// inside one step are one nova. There was one reflection; there should be one
@@ -806,17 +650,13 @@ impl Game {
         }
     }
 
-    /// What a nova kill pays, before the enemy's own multiplier.
+    /// What a nova kill pays. Under a ram, over the wake: it is the biggest thing
+    /// MOVA owns that does not require touching the enemy, and the reaction says so.
     fn nova_kill(&mut self, ei: usize) {
         let (x, y) = (self.enemies[ei].x, self.enemies[ei].y);
-        let kind = self.enemies[ei].kind;
-        let (pts, _) = self
-            .score
-            .kill_at(self.player.speed_ratio(), NOVA_MULT * kind.mult());
         self.fx.burst(x, y, 20.0);
         self.fx.ring(x, y, false, true);
-        self.fx.pop(x, y, pts, PopKind::Ram);
-        self.stats.kills += 1;
+        self.fx.pop(x, y, PopKind::Ram);
     }
 
     /// Spends a power when its key comes in. Each slot charges and fires on
@@ -870,8 +710,7 @@ impl Game {
         let (px, py) = (self.player.x, self.player.y);
         self.fx.wave(px, py, 14.0, true);
         self.fx.ring(px, py, true, true);
-        self.fx
-            .note(px, py, power::NAMES[power::OVERCHARGE], PopKind::Power);
+        self.fx.note(px, py, power::NAMES[power::OVERCHARGE], PopKind::Power);
         self.glitch_burst(px, py, 11.0, 18);
         self.mark_floor(px, py, 11.0, 16);
     }
@@ -908,13 +747,9 @@ impl Game {
     fn power_kill(&mut self, ei: usize) {
         let (x, y) = (self.enemies[ei].x, self.enemies[ei].y);
         let kind = self.enemies[ei].kind;
-        let (pts, _) = self
-            .score
-            .kill_at(self.player.speed_ratio(), power::VIRUS_MULT * kind.mult());
         self.fx.burst(x, y, 24.0);
         self.fx.ring(x, y, kind.heavy(), true);
-        self.fx.pop(x, y, pts, PopKind::Power);
-        self.stats.kills += 1;
+        self.fx.pop(x, y, PopKind::Power);
     }
 
     /// MOVA's wake is a weapon.
@@ -983,14 +818,9 @@ impl Game {
     /// thing, so it should not pay as though he is.
     fn wake_kill(&mut self, ei: usize) {
         let (x, y) = (self.enemies[ei].x, self.enemies[ei].y);
-        let kind = self.enemies[ei].kind;
-        let (pts, _) = self
-            .score
-            .kill_at(self.player.speed_ratio(), WAKE_MULT * kind.mult());
         self.fx.burst(x, y, 12.0);
         self.fx.ring(x, y, false, true);
-        self.fx.pop(x, y, pts, PopKind::Kill);
-        self.stats.kills += 1;
+        self.fx.pop(x, y, PopKind::Kill);
     }
 
     fn collide(&mut self) {
@@ -1044,8 +874,6 @@ impl Game {
                 let graze_r2 = (er + GRAZE_RANGE) * (er + GRAZE_RANGE);
                 if d2 <= graze_r2 && !self.enemies[ei].grazed {
                     self.enemies[ei].grazed = true;
-                    let pts = self.score.near_miss();
-                    self.fx.pop(ex, ey, pts, PopKind::Near);
                 } else if d2 > graze_r2 * 2.6 {
                     self.enemies[ei].grazed = false;
                 }
@@ -1082,8 +910,6 @@ impl Game {
             }
 
             if self.player.damage(ex, ey) {
-                self.stats.hits += 1;
-                self.score.break_combo();
                 self.fx.burst(px, py, 20.0);
                 self.fx.ring(px, py, true, false);
                 for i in 0..5 {
@@ -1112,30 +938,14 @@ impl Game {
 
     fn kill_enemy(&mut self, ei: usize) {
         let (x, y) = (self.enemies[ei].x, self.enemies[ei].y);
-        let kind = self.enemies[ei].kind;
-        let ratio = self.player.speed_ratio();
-        let (pts, fast) = self.score.kill_at(ratio, kind.mult());
-        // Nudge sideways so kills in a crowd do not stack their popups.
-        let jx = (self.rnd() - 0.5) * 5.0;
         self.fx.burst(x, y, 15.0);
-        self.fx.ring(x, y, kind.heavy(), false);
-        self.fx.pop(
-            x + jx,
-            y,
-            pts,
-            if fast { PopKind::Fast } else { PopKind::Kill },
-        );
-        self.stats.kills += 1;
-        if kind == Kind::Brute {
-            self.stats.brutes += 1;
-        }
+        self.fx.ring(x, y, false, true);
+        self.fx.pop(x, y, PopKind::Kill);
     }
 
     fn ram_kill(&mut self, ei: usize) {
         let (x, y) = (self.enemies[ei].x, self.enemies[ei].y);
-        let ratio = self.player.speed_ratio();
-        let (pts, _) = self.score.kill_at(ratio, RAM_MULT);
-        let jx = (self.rnd() - 0.5) * 4.0;
+        let jx = (self.rnd() - 0.5) * 5.0;
         self.fx.burst(x, y, 30.0);
         self.fx.ring(x, y, true, true);
         for _ in 0..4 {
@@ -1143,30 +953,11 @@ impl Game {
             self.fx
                 .particle(x, y, a.cos() * 34.0, a.sin() * 34.0, 0.26, 2);
         }
-        self.fx.pop(x + jx, y, pts, PopKind::Ram);
+        self.fx.pop(x + jx, y, PopKind::Ram);
         self.player.kick();
-        self.stats.kills += 1;
-        self.stats.rams += 1;
     }
 
     fn end_run(&mut self) {
-        self.stats.wave = self.wave;
-        self.stats.best_combo = self.score.best_combo;
-        self.stats.score = self.score.points;
-        self.new_high = self.save.absorb(&self.stats, self.score.points);
-
-        // Any goal this run satisfies and no earlier run did gets ticked off,
-        // permanently, and remembered for the game-over screen.
-        self.new_goals = 0;
-        for i in 0..goal::COUNT {
-            let bit = goal::GOALS[i].bit;
-            if self.save.goals & bit == 0 && goal::done(i, &self.stats, &self.save) {
-                self.save.goals |= bit;
-                self.new_goals |= bit;
-            }
-        }
-        save::store(&self.save);
-
         self.fx.clear();
         self.phase = Phase::Over;
     }

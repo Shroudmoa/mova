@@ -1,16 +1,15 @@
+//! Quick probe: how many rings does a nova throw at the cap?
+
 use mova::game::Game;
 use mova::input::Input;
-use mova::renderer;
-use mova::save::Save;
 use ratatui::layout::Rect;
 
 fn main() {
     for trial in 0..5 {
         let area = Rect::new(0, 0, 100, 30);
-        let mut game = Game::new(Save::default());
-        let (hx, hy) = renderer::view_half(area);
+        let mut game = Game::new();
+        let (hx, hy) = mova::renderer::view_half(area);
         game.set_view(hx, hy);
-        game.start();
         let mut keys = Input::default();
         game.player.x = 0.0;
         game.player.y = 0.0;

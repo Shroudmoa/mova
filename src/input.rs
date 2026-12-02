@@ -1,11 +1,7 @@
 //! Input: raw key state plus a few one-shot actions.
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use std::time::Duration;
-
-/// Debounce for the pause toggle. Terminals repeat a held key, and without
-/// this the pause flickers on and off for as long as `P` is down.
-const REPEAT_GUARD: f32 = 0.22;
 
 /// Continuous (held) state. Re-asserted every frame by the terminal's key repeat.
 #[derive(Default, Clone, Copy)]
@@ -47,14 +43,10 @@ impl Input {
 
 pub enum Action {
     None,
-    Confirm,
-    /// Opens the goal ledger from the menu or the game-over screen.
-    Goals,
+    /// Quits the game. Bound to `Q`, `Esc` and `Ctrl-C`.
     Quit,
-    /// Freezes the simulation without leaving the run.
-    Pause,
-    /// Shows or hides the corner radar.
-    Radar,
+    /// Restarts the run. Bound to `R` and `Enter`.
+    Restart,
 }
 
 /// Rolling record of which action keys are down, so auto-repeat from the
@@ -62,9 +54,7 @@ pub enum Action {
 #[derive(Default)]
 pub struct Repeat {
     quit: f32,
-    goals: f32,
-    pause: f32,
-    radar: f32,
+    restart: f32,
 }
 
 impl Repeat {
@@ -84,6 +74,11 @@ impl Repeat {
     }
 }
 
+/// Debounce for the one-shot action keys. Terminals repeat a held key, and
+/// without this the restart and quit actions would machine-gun while a key was
+/// held down.
+const REPEAT_GUARD: f32 = 0.22;
+
 /// Drains every pending event without blocking. One-shot actions are debounced
 /// against key auto-repeat, so holding a key down does not retrigger it.
 pub fn poll(dt: f32, rep: &mut Repeat) -> (Input, Action) {
@@ -91,18 +86,12 @@ pub fn poll(dt: f32, rep: &mut Repeat) -> (Input, Action) {
     // Collected raw, then resolved once the frame is drained. A burst of events
     // in one frame should still produce exactly one action, not the last one.
     let mut want_quit = false;
-    let mut want_goals = false;
-    let mut want_pause = false;
-    let mut want_radar = false;
-    let mut want_confirm = false;
+    let mut want_restart = false;
 
-    let key = |k: crossterm::event::KeyEvent,
+    let key = |k: KeyEvent,
                input: &mut Input,
                quit: &mut bool,
-               goals: &mut bool,
-               pause: &mut bool,
-               radar: &mut bool,
-               confirm: &mut bool| {
+               restart: &mut bool| {
         if k.kind == KeyEventKind::Release {
             // Not all terminals report releases, but honour them when they arrive.
             match k.code {
@@ -154,10 +143,8 @@ pub fn poll(dt: f32, rep: &mut Repeat) -> (Input, Action) {
             KeyCode::Char(' ') => input.dash = true,
             KeyCode::Char('e') | KeyCode::Char('E') => input.virus = true,
             KeyCode::Char('b') | KeyCode::Char('B') => input.overcharge = true,
-            KeyCode::Enter => *confirm = true,
-            KeyCode::Char('g') | KeyCode::Char('G') => *goals = true,
-            KeyCode::Char('p') | KeyCode::Char('P') => *pause = true,
-            KeyCode::Char('m') | KeyCode::Char('M') => *radar = true,
+            KeyCode::Char('r') => *restart = true,
+            KeyCode::Enter => *restart = true,
             KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc => *quit = true,
             _ => {}
         }
@@ -169,10 +156,7 @@ pub fn poll(dt: f32, rep: &mut Repeat) -> (Input, Action) {
                 k,
                 &mut input,
                 &mut want_quit,
-                &mut want_goals,
-                &mut want_pause,
-                &mut want_radar,
-                &mut want_confirm,
+                &mut want_restart,
             ),
             Ok(_) => {}
             Err(_) => break,
@@ -181,14 +165,8 @@ pub fn poll(dt: f32, rep: &mut Repeat) -> (Input, Action) {
 
     let action = if Repeat::allow(&mut rep.quit, want_quit, dt) {
         Action::Quit
-    } else if Repeat::allow(&mut rep.goals, want_goals, dt) {
-        Action::Goals
-    } else if Repeat::allow(&mut rep.pause, want_pause, dt) {
-        Action::Pause
-    } else if Repeat::allow(&mut rep.radar, want_radar, dt) {
-        Action::Radar
-    } else if want_confirm {
-        Action::Confirm
+    } else if Repeat::allow(&mut rep.restart, want_restart, dt) {
+        Action::Restart
     } else {
         Action::None
     };

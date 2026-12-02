@@ -1,13 +1,12 @@
 //! Renders frames to plain text so the layout can be checked without a TTY.
 //!
 //! ```text
-//! cargo run --example preview -- [cols rows] [steps] [auto|power|goals|over]
+//! cargo run --example preview -- [cols rows] [steps] [auto|power|over]
 //! ```
 
 use mova::game::{Game, Phase};
 use mova::input::Input;
 use mova::renderer;
-use mova::save::Save;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -21,16 +20,15 @@ fn main() {
 
     let area = Rect::new(0, 0, w, h);
     let mut buf = Buffer::empty(area);
-    let mut game = Game::new(Save::default());
+    let mut game = Game::new();
 
     let (hx, hy) = renderer::view_half(area);
     game.set_view(hx, hy);
 
     if steps > 0 {
-        game.start();
         let mut keys = Input::default();
         for i in 0..steps {
-            // A slow figure-eight, so the camera, the pillars and the radar all
+            // A slow figure-eight, so the camera, the pillars and the floor all
             // get exercised instead of the player standing in the plaza.
             keys.left = (i / 40) % 4 == 0 || (i / 40) % 4 == 3;
             keys.right = (i / 40) % 4 == 1 || (i / 40) % 4 == 2;
@@ -49,44 +47,21 @@ fn main() {
     renderer::render(&mut buf, area, &game);
 
     let phase = match game.phase {
-        Phase::Menu => "menu",
         Phase::Playing => "playing",
         Phase::Over => "over",
     };
     println!(
-        "phase={phase} sector={} wave={} enemies={} pickups={} solids={}",
-        game.sector,
+        "phase={phase} wave={} enemies={} pickups={} solids={}",
         game.wave,
         game.enemies.len(),
         game.pickups.len(),
         game.solids.solids.len()
     );
 
-    match mode {
-        // The goals and game-over screens are reached by a second draw onto the
-        // same buffer, which is not how the game ever does it: ratatui resets
-        // the buffer between frames, and `Buffer::set_style` — which is all
-        // `render` does to clear — leaves the old symbols in place. Reset here
-        // so the second draw lands on a blank field and the output can be read
-        // as what the player actually sees.
-        "goals" => {
-            buf.reset();
-            renderer::goals(&mut buf, area, &game);
-        }
-        // Grant some progress so the game-over screen shows its unlocked strip.
-        "over" => {
-            game.save.total_score = 130_000;
-            game.save.sectors = 0b0011_0101;
-            game.save.goals = 0b0000_0000_0011_0111;
-            game.new_goals = 0b0000_0000_0011_0000;
-            game.save.high = 42_000;
-            game.new_high = true;
-            game.score.points = 88_123;
-            game.phase = Phase::Over;
-            buf.reset();
-            renderer::render(&mut buf, area, &game);
-        }
-        _ => {}
+    if mode == "over" {
+        game.phase = Phase::Over;
+        buf.reset();
+        renderer::render(&mut buf, area, &game);
     }
 
     for y in area.y..area.bottom() {

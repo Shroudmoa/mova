@@ -10,14 +10,13 @@ use mova::input::Input;
 use mova::player::{self, Player};
 use mova::power;
 use mova::renderer;
-use mova::save::Save;
-use mova::score::{EMBER, EMBER_LIFE};
+use mova::effects::{EMBER, EMBER_LIFE};
 
 use ratatui::layout::Rect;
 
 /// A started run with the view sized to a plausible terminal.
 fn started(view: (u16, u16)) -> Game {
-    let mut game = Game::new(Save::default());
+    let mut game = Game::new();
     let (hx, hy) = renderer::view_half(Rect::new(0, 0, view.0, view.1));
     game.set_view(hx, hy);
     game.start();
@@ -512,7 +511,7 @@ fn a_dash_is_full_speed() {
         &Input::default(),
         &mova::game::Arena::new(),
         &mova::solid::SolidGrid::new(1),
-        &mut mova::score::Fx::new(),
+        &mut mova::effects::Fx::new(),
     );
     assert!(p.blazing(), "a dash did not count as full speed");
 }
@@ -580,7 +579,7 @@ fn the_flame_is_a_tail_and_not_a_cloud() {
         // lift expires with a third of a second of embers still to live. Measuring
         // against the cap at that moment under-counts the tail by the whole boost,
         // which is exactly the run where the tail is biggest.
-        let window = (mova::score::EMBER_LIFE * 120.0).ceil() as usize;
+        let window = (mova::effects::EMBER_LIFE * 120.0).ceil() as usize;
         let mut caps: Vec<f32> = vec![0.0; window];
         for step in 0..600 {
             game.enemies.clear();
@@ -604,7 +603,7 @@ fn the_flame_is_a_tail_and_not_a_cloud() {
                 .parts
                 .iter()
                 .find(|p| p.kind == 3)
-                .map_or(mova::score::EMBER_LIFE, |p| p.max_life);
+                .map_or(mova::effects::EMBER_LIFE, |p| p.max_life);
             let peak_cap = caps.iter().copied().fold(0.0f32, f32::max);
             let expected = 2.0 * peak_cap * life / Player::EMBER_GAP;
             // Four of slack. Throws and expiries are both discrete, so the live
@@ -743,7 +742,7 @@ fn a_still_player_is_not_burning() {
 /// while every run was drawing from the same pool.
 #[test]
 fn the_seed_advances_every_draw() {
-    let mut game = Game::new(Save::default());
+    let mut game = Game::new();
     let mut seeds = std::collections::BTreeSet::new();
     for _ in 0..8 {
         seeds.insert(game.map_seed());
@@ -751,11 +750,10 @@ fn the_seed_advances_every_draw() {
     assert_eq!(seeds.len(), 8, "the generator kept drawing the same seed");
 }
 
-/// Every run gets its own map. Two identical arenas in a row would make the
-/// whole sector-and-pillar loop feel like it was not working.
+/// Each run gets a fresh arena, so two runs are two different places to learn.
 #[test]
 fn each_run_generates_a_different_map() {
-    let mut game = Game::new(Save::default());
+    let mut game = Game::new();
     let mut seen = std::collections::BTreeSet::new();
     for run in 0..8 {
         game.start();
@@ -849,7 +847,7 @@ fn overcharge_lifts_the_speed_cap() {
 /// happened to check.
 #[test]
 fn every_run_spawns_in_the_open() {
-    let mut game = Game::new(Save::default());
+    let mut game = Game::new();
     for _ in 0..8 {
         game.start();
         assert!(
